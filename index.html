@@ -689,7 +689,29 @@ let histMonthDs = -1; // D's Finance履歴月フィルター(-1=全月)
 // DATA — GAS（2026data シート一本化）
 // ══════════════════════════════════════════
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbyKvABY4E7edQnGsT7NXcxGkxYVazCEli2n8kC4TjbbYl4jNq8eTsN4xKSv9jUnG0xQsQ/exec';
-const ACCESS_KEY = 'dskakeibo2026secure';
+
+// ── 合言葉（アクセスキー）──
+// このファイルは公開リポジトリにあるため、キーはコードに書かない。
+// 初回に入力した合言葉をこの端末のlocalStorageに保存する（シークレットモード等で保存できない場合はこの画面を開いている間だけ保持）。
+const KEY_STORE = 'kb_access_key';
+let _accessKey = '';
+function getAccessKey() {
+  if (_accessKey) return _accessKey;
+  try { _accessKey = localStorage.getItem(KEY_STORE) || ''; } catch (e) {}
+  return _accessKey;
+}
+function askAccessKey(msg) {
+  const v = (prompt(msg || '合言葉を入力してください') || '').trim();
+  if (v) {
+    _accessKey = v;
+    try { localStorage.setItem(KEY_STORE, v); } catch (e) {}
+  }
+  return _accessKey;
+}
+function forgetAccessKey() {
+  _accessKey = '';
+  try { localStorage.removeItem(KEY_STORE); } catch (e) {}
+}
 
 
 
@@ -778,7 +800,7 @@ function entryToRow(e, cat) {
 
 // ── GAS通信 ──
 async function gasFetch(params) {
-  params = {...params, key: ACCESS_KEY};
+  params = {...params, key: getAccessKey()};
   const url = GAS_URL + '?' + new URLSearchParams(params);
   try {
     const r = await fetch(url, {mode:'cors'});
@@ -789,30 +811,106 @@ async function gasFetch(params) {
       window[cb] = (data) => { delete window[cb]; document.head.removeChild(s); resolve(data); };
       const s = document.createElement('script');
       s.src = url + '&callback=' + cb;
-      s.onerror = () => { delete window[cb]; resolve({rows:[]}); };
+      s.onerror = () => { delete window[cb]; resolve(null); }; // 通信失敗は「空データ」ではなく失敗として返す
       document.head.appendChild(s);
     });
   }
 }
 async function gasPost(body) {
+  const key = getAccessKey();
+  if (!key) return; // 合言葉が未入力の間は送らない（送信待ちキューに残り、入力後の同期で再送される）
   try {
     await fetch(GAS_URL, {
       method: 'POST',
       mode: 'no-cors',
-      body: JSON.stringify({...body, key: ACCESS_KEY}),
+      body: JSON.stringify({...body, key}),
       headers: {'Content-Type': 'text/plain'}
     });
   } catch(e) { console.warn('GAS write:', e); }
 }
 
+// ══════════════════════════════════════════
+// 送信待ちキュー（追加・削除を送る前にlocalStorageへ退避）
+// 同期で取得した全件を見て、届いていれば消し、届いていなければ再送する。
+// 再送しても二重にならないのは、GAS側で追加がID重複を無視するため。
+// ══════════════════════════════════════════
+const PENDING_KEY = 'kb_pending_ops';
+const RESEND_GRACE_MS = 30000; // 送信直後の同期はまだ反映前のことがあるので、この間は「未達」と判断しない
+
+function getPendingOps() {
+  try { return JSON.parse(localStorage.getItem(PENDING_KEY) || '[]'); }
+  catch (e) { return []; }
+}
+function setPendingOps(list) {
+  try { localStorage.setItem(PENDING_KEY, JSON.stringify(list)); } catch (e) {}
+}
+
 // ── 1件追加（append）──
-function gasAppend(row) {
+function gasAppend(row, entry) {
+  const id = String(row[0]);
+  const ops = getPendingOps().filter(o => !(o.type === 'append' && o.id === id));
+  const now = Date.now();
+  ops.push({type:'append', id, row, entry, createdAt: now, sentAt: now});
+  setPendingOps(ops);
   gasPost({action:'append', row});
 }
 
 // ── 1件削除 ──
 function gasDelete(id) {
+  id = String(id);
+  // 同じIDの未確認の追加は、削除で打ち消す（削除だけ残す）
+  const ops = getPendingOps().filter(o => o.id !== id);
+  const now = Date.now();
+  ops.push({type:'delete', id, createdAt: now, sentAt: now});
+  setPendingOps(ops);
   gasPost({action:'delete', id});
+}
+
+// 同期で取得した結果(serverIds)と照らし合わせ、確認できたものを消し、未達なら再送する
+function reconcilePendingOps(serverIds) {
+  const now = Date.now();
+  const keep = [];
+  getPendingOps().forEach(o => {
+    const age = now - o.createdAt;
+    const canResend = age >= RESEND_GRACE_MS && now - (o.sentAt || 0) >= RESEND_GRACE_MS;
+    if (o.type === 'append') {
+      if (serverIds.has(o.id)) return; // 届いていた → 完了
+      keep.push(o);
+      if (canResend) { o.sentAt = now; gasPost({action:'append', row: o.row}); }
+    } else {
+      if (age >= RESEND_GRACE_MS && !serverIds.has(o.id)) return; // 消えていた → 完了
+      keep.push(o);
+      if (canResend && serverIds.has(o.id)) { o.sentAt = now; gasPost({action:'delete', id: o.id}); }
+    }
+  });
+  setPendingOps(keep);
+}
+
+// 取得したばかりの一覧に、まだ確認できていない追加・削除を上乗せする
+function applyPendingOps(newCache, serverIds) {
+  getPendingOps().forEach(o => {
+    if (o.type === 'append') {
+      if (serverIds.has(o.id) || !o.entry || !o.entry.date) return;
+      try {
+        const key = `${getFiscalPeriod(o.entry.date).fy}_${o.entry.cat}`;
+        if (!newCache[key]) newCache[key] = [];
+        newCache[key].push(o.entry);
+      } catch (err) {}
+    } else {
+      Object.keys(newCache).forEach(k => {
+        newCache[k] = newCache[k].filter(e => String(e.id) !== o.id);
+      });
+    }
+  });
+}
+
+let _lastPendingWarn = 0;
+function warnIfStuck() {
+  const stuck = getPendingOps().filter(o => Date.now() - o.createdAt > 120000).length;
+  if (stuck > 0 && Date.now() - _lastPendingWarn > 300000) {
+    _lastPendingWarn = Date.now();
+    showToast(`⚠ 未送信の記録が${stuck}件あります（自動で再送しています）`);
+  }
 }
 
 
@@ -826,15 +924,38 @@ async function loadAllFromGAS(silent=false) {
   // silent時：前回読み込みから20秒以内はスキップ
   if (silent && Date.now() - _lastLoaded < 20000) return;
 
+  // 合言葉が未入力なら、手動の読み込み時だけ尋ねる（バックグラウンド同期では尋ねない）
+  if (!getAccessKey()) {
+    if (silent || !askAccessKey()) return;
+  }
+
   _loading = true;
   if (!silent) showToast('データを読み込み中…');
 
-  const dataRes = await gasFetch({sheet: 'data'}).catch(()=>{return {rows:[]}});
+  let dataRes = await gasFetch({sheet: 'data'}).catch(()=>null);
+
+  // 合言葉が違う場合は、保存済みのものを捨てて一度だけ入れ直してもらう
+  if (dataRes && dataRes.message === 'unauthorized') {
+    forgetAccessKey();
+    if (!silent && askAccessKey('合言葉が違います。もう一度入力してください')) {
+      dataRes = await gasFetch({sheet: 'data'}).catch(()=>null);
+      if (dataRes && dataRes.message === 'unauthorized') forgetAccessKey();
+    }
+  }
+
+  // 通信失敗・認証エラーなどで正しい一覧が取れなかった場合は、今の表示を消さずに終わる
+  if (!dataRes || !Array.isArray(dataRes.rows)) {
+    _loading = false;
+    if (!silent) showToast('読み込めませんでした（表示中のデータを維持します）');
+    return;
+  }
 
   // 取得完了後に一括差し替え（途中で2重にならない）
   const newCache = {};
-  if (dataRes.rows && dataRes.rows.length > 1) {
+  const serverIds = new Set();
+  if (dataRes.rows.length > 1) {
     dataRes.rows.forEach(row => {
+      if (row[0] !== 'ID' && row[0] !== '' && row[0] != null) serverIds.add(String(row[0]));
       const e = rowToEntry(row);
       if (!e || !e.date) return;
       try {
@@ -845,11 +966,14 @@ async function loadAllFromGAS(silent=false) {
       } catch(err) {}
     });
   }
+  reconcilePendingOps(serverIds);      // 届いたか確認し、未達なら再送
+  applyPendingOps(newCache, serverIds); // 確認できていない追加・削除を上乗せ（同期で消さない）
   _cache = newCache;
   _loaded = true;
   _lastLoaded = Date.now();
   _loading = false;
   if (!silent) showToast('読み込み完了');
+  warnIfStuck();
   renderAll();
 }
 
@@ -1163,13 +1287,14 @@ function submitEntry() {
     allCats.forEach(c2=>{_cache[K(c2)]=loadD(c2).filter(e=>e.id!==_editingId);});
     gasDelete(_editingId);
   }
-  const newId = _editingId !== null ? _editingId : Date.now();
+  // 編集時も新しいIDを振る（削除するID＝追加するIDだと、届いたか判定できないため）
+  const newId = Date.now();
   const e={id:newId,date,amount:amt,memo:memo?`（${memo}）`:'',type:eSubtype,mode:eMode,cat};
   const d=loadD(cat);
   d.push(e);
   d.sort((a,b)=>new Date(a.date)-new Date(b.date));
   _cache[K(cat)]=d;
-  gasAppend(entryToRow(e, cat));
+  gasAppend(entryToRow(e, cat), e);
   const msg = _editingId !== null ? '✓ 更新しました' : '✓ ' + eCat.label + ' を記録しました';
   showToast(msg, 'success');
   // 編集モード解除
@@ -1442,7 +1567,7 @@ function submitMc() {
   }
   const d=loadD('mycar'); d.push(e); d.sort((a,b)=>new Date(a.date)-new Date(b.date));
   _cache[K('mycar')]=d;
-  gasAppend(entryToRow(e,'mycar'));
+  gasAppend(entryToRow(e,'mycar'), e);
   showToast('✓ mycar収支を記録しました', 'success');
   document.getElementById('mc-amt').value='';
   document.getElementById('mc-memo').value='';
