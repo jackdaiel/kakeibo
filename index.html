@@ -681,6 +681,10 @@ function calcCurrentFY() {
 let FY = calcCurrentFY();
 let eMode = null, eCat = null, eSubtype = null;
 let _editingId = null; // 編集中エントリID
+// IDは数値（この端末で作成）と文字列（スプレッドシートから読込）が混在するため、必ず文字列で比較する
+const sameId = (a, b) => String(a) === String(b);
+// ボタンの data-id 属性に入れるためのエスケープ
+const idAttr = id => String(id).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 let mcType = null;
 let histFil = 'all', mcHistFil = 'all';
 let histMonthDs = -1; // D's Finance履歴月フィルター(-1=全月)
@@ -1284,7 +1288,7 @@ function submitEntry() {
   // 編集モード：旧データを削除
   if (_editingId !== null) {
     const allCats=['income','seikatsuhi','shokuhi','iryohi','gaishoku','ifuku','ryoko','teikik','sonota','mycar'];
-    allCats.forEach(c2=>{_cache[K(c2)]=loadD(c2).filter(e=>e.id!==_editingId);});
+    allCats.forEach(c2=>{_cache[K(c2)]=loadD(c2).filter(e=>!sameId(e.id,_editingId));});
     gasDelete(_editingId);
   }
   // 編集時も新しいIDを振る（削除するID＝追加するIDだと、届いたか判定できないため）
@@ -1415,19 +1419,19 @@ function eHtml(e) {
       <span class="ebadge ${isInc?'b-inc':'b-exp'}">${catL}</span>
       <span class="etext">${label}</span>
       <span class="eamt ${isInc?'inc-c':''}">${isInc?'+':''}¥${fmt(e.amount)}</span>
-      <button class="edel" onclick="editEntry('${e.cat}',${e.id})" title="編集" style="color:#b0c4cc">✏️</button>
-      <button class="edel" onclick="delEntry('${e.cat}',${e.id})">✕</button>
+      <button class="edel" data-id="${idAttr(e.id)}" onclick="editEntry('${e.cat}',this.dataset.id)" title="編集" style="color:#b0c4cc">✏️</button>
+      <button class="edel" data-id="${idAttr(e.id)}" onclick="delEntry('${e.cat}',this.dataset.id)">✕</button>
     </div>
     ${memoTxt?`<div class="ei-row2"><span class="ememo">📝 ${memoTxt}</span></div>`:''}
   </div>`;
 }
 
 function delEntry(cat,id){
-  const entry = loadD(cat).find(e=>e.id===id);
+  const entry = loadD(cat).find(e=>sameId(e.id,id));
   if (!entry) return;
   const label = (CL[cat]||cat) + '　¥' + fmt(entry.amount) + '　' + entry.date;
   if (!confirm('この記録を削除しますか？\n\n' + label)) return;
-  _cache[K(cat)]=loadD(cat).filter(e=>e.id!==id);
+  _cache[K(cat)]=loadD(cat).filter(e=>!sameId(e.id,id));
   gasDelete(id);
   renderRecent(); renderHistory(); renderSummary();
   showToast('削除しました');
@@ -1437,7 +1441,7 @@ function editEntry(cat, id) {
   // 全カテゴリからエントリを検索
   const allCats=['income','seikatsuhi','shokuhi','iryohi','gaishoku','ifuku','ryoko','teikik','sonota','mycar'];
   let entry = null;
-  allCats.forEach(c2 => { const f=loadD(c2).find(e=>e.id===id); if(f) entry={...f,cat:c2}; });
+  allCats.forEach(c2 => { const f=loadD(c2).find(e=>sameId(e.id,id)); if(f) entry={...f,cat:c2}; });
   if (!entry) { showToast('データが見つかりません','error'); return; }
 
   const preview = entry.date + '　' + (CL[entry.cat]||entry.cat) + '　¥' + fmt(entry.amount);
@@ -1630,7 +1634,7 @@ function renderMcList(id, entries) {
           <span class="ebadge b-mc">mycar</span>
           <span class="etext">${TL[e.type]||e.type}${gas}${e.memo?'　'+e.memo:''}</span>
           <span class="eamt ${isInc?'inc-c':''}">${isInc?'+':''}¥${fmt(e.amount)}</span>
-          <button class="edel" onclick="delMc(${e.id})">✕</button>
+          <button class="edel" data-id="${idAttr(e.id)}" onclick="delMc(this.dataset.id)">✕</button>
         </div>`;
       }).join('')}
     </div>`;
@@ -1638,7 +1642,7 @@ function renderMcList(id, entries) {
   el.innerHTML=html;
 }
 
-function delMc(id){_cache[K('mycar')]=loadD('mycar').filter(e=>e.id!==id);gasDelete(id);renderMcRecent();renderMcSummary();renderMcHistory();showToast('削除しました');}
+function delMc(id){_cache[K('mycar')]=loadD('mycar').filter(e=>!sameId(e.id,id));gasDelete(id);renderMcRecent();renderMcSummary();renderMcHistory();showToast('削除しました');}
 
 function setMcFil(f,btn){
   mcHistFil=f;
