@@ -1265,12 +1265,17 @@ function selCat(idx) {
   // Button
   const btn=document.getElementById('e-sub-btn');
   btn.className='submit-btn'+(eMode==='income'?' inc':'');
-  btn.textContent=`${eCat.label}を記録する`;
   document.getElementById('det-lbl').textContent=`③ ${eCat.label}の詳細を入力`;
   document.getElementById('step-det').style.display='';
-  document.getElementById('e-date').value=today();
-  document.getElementById('e-amt').value='';
-  document.getElementById('e-memo').value='';
+  // 修正中はカテゴリを変えても、入力済みの日付・金額・備考を残す
+  if (_editingId !== null) {
+    btn.textContent='✔ 更新する';
+  } else {
+    btn.textContent=`${eCat.label}を記録する`;
+    document.getElementById('e-date').value=today();
+    document.getElementById('e-amt').value='';
+    document.getElementById('e-memo').value='';
+  }
   setTimeout(()=>document.getElementById('e-amt').focus(),50);
 }
 
@@ -1462,8 +1467,9 @@ function editEntry(cat, id) {
   setTimeout(() => {
     // カテゴリ選択
     const cats = mode==='income' ? INC_CATS : EXP_CATS;
-    const catIdx = cats.findIndex(c2 => c2.key === entry.cat ||
-      (mode==='income' && entry.type && c2.subs.some(s=>s.v===entry.type)));
+    // 収入は給与・賞与等・配当等がすべて key:'income' なので、種別で探す
+    let catIdx = mode==='income' && entry.type ? cats.findIndex(c2 => c2.subs.some(s=>s.v===entry.type)) : -1;
+    if (catIdx < 0) catIdx = cats.findIndex(c2 => c2.key === entry.cat);
     if (catIdx >= 0) {
       const catBtns = document.querySelectorAll('#cat-grid .cat-btn');
       if (catBtns[catIdx]) catBtns[catIdx].click();
@@ -1472,7 +1478,7 @@ function editEntry(cat, id) {
     setTimeout(() => {
       // 種別（subtype）
       if (entry.type) {
-        const sel = document.getElementById('sub-sel');
+        const sel = document.getElementById('e-sub');
         if (sel) { sel.value = entry.type; eSubtype = entry.type; }
       }
       // 日付（calPickで選択状態も更新）
