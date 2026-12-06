@@ -250,6 +250,7 @@
   .hft-inc.on   { background:#2d7a4e; color:#fff; border-color:#2d7a4e; font-weight:500; }
   .hft-exp.on   { background:#c03030; color:#fff; border-color:#c03030; font-weight:500; }
   .hft-exp.parent-on { border-color:#c03030; color:#c03030; background:#fdf0f0; font-weight:500; }
+  .hft-inc.parent-on { border-color:#2d7a4e; color:#2d7a4e; background:#eef6f0; font-weight:500; }
   .hft-l3 .fp.on { background:#c03030; color:#fff; border-color:#c03030; font-weight:500; }
   .fp:hover { border-color:var(--ink); color:var(--ink); }
   .fp.on { background:var(--ink); color:#fff; border-color:var(--ink); }
@@ -482,6 +483,11 @@
         <div class="hft-chip hft-inc" data-cat="income"      onclick="setFil('income')">💴 収入</div>
         <span class="hft-bl">└</span>
         <div class="hft-chip hft-exp" data-cat="expense"     onclick="setFil('expense')">💸 支出</div>
+      </div>
+      <div class="hft-row hft-l3">
+        <div class="hft-chip hft-sub" data-cat="inc_salary"   onclick="setFil('inc_salary')">💰 給与</div>
+        <div class="hft-chip hft-sub" data-cat="inc_bonus"    onclick="setFil('inc_bonus')">🎁 賞与等</div>
+        <div class="hft-chip hft-sub" data-cat="inc_dividend" onclick="setFil('inc_dividend')">📈 配当等</div>
       </div>
       <div class="hft-row hft-l3">
         <div class="hft-chip hft-sub" data-cat="seikatsuhi"  onclick="setFil('seikatsuhi')">🏠 生活費</div>
@@ -1321,7 +1327,16 @@ function submitEntry() {
 // ══════════════════════════════════════════
 // ENTRY LIST HELPERS
 // ══════════════════════════════════════════
+// 履歴の収入項目フィルター（収入はカテゴリが1つなので種別で絞る）
+const INC_SUB_FIL = { inc_salary:'salary', inc_bonus:'bonus', inc_dividend:'dividend' };
+
 function getAllEntries(filterCat) {
+  const incType = INC_SUB_FIL[filterCat];
+  if (incType) {
+    return loadD('income').filter(e=>isFY(e.date) && e.type===incType)
+      .map(e=>({...e,cat:'income'}))
+      .sort((a,b)=>new Date(b.date)-new Date(a.date));
+  }
   const cats=['income','seikatsuhi','shokuhi','iryohi','gaishoku','ifuku','ryoko','teikik','sonota'];
   let all=[];
   cats.forEach(cat=>{
@@ -1357,7 +1372,7 @@ function renderHistory() {
       bar.style.display='none';
     } else {
       const barCls = hasI&&hasE?'bar-mix':hasI?'bar-inc':hasE?'bar-exp':'bar-all';
-      const catLabel = histFil==='all'?'すべて':histFil==='expense'?'支出':(CL[histFil]||histFil);
+      const catLabel = histFil==='all'?'すべて':histFil==='expense'?'支出':INC_SUB_FIL[histFil]?TL[INC_SUB_FIL[histFil]]:(CL[histFil]||histFil);
       const mLabel   = histMonthDs>=0?MONTHS[histMonthDs]:'全月';
       let mainAmt, subHtml='';
       if (hasI&&hasE) {
@@ -1521,6 +1536,11 @@ function applyFilterUI() {
   if (EXP_CATS_LIST.includes(histFil)) {
     const expChip = document.querySelector('.hft-chip[data-cat="expense"]');
     if (expChip) expChip.classList.add('parent-on');
+  }
+  // 個別収入項目選択中 → 収入ボタンを親ハイライト
+  if (INC_SUB_FIL[histFil]) {
+    const incChip = document.querySelector('.hft-chip[data-cat="income"]');
+    if (incChip) incChip.classList.add('parent-on');
   }
 }
 
